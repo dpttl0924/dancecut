@@ -5,6 +5,7 @@ import { playbackClock } from '../lib/playbackClock'
 import { DEFAULT_FPS, measureClipFps } from '../lib/frameRate'
 import { projectToContent, type TimelineMap } from '../lib/timeline'
 import { describeLoadFailure } from '../lib/mediaSupport'
+import { describeError, diag } from '../lib/diagLog'
 import { needsProxy } from '../lib/proxyPolicy'
 import { loadCachedProxy, proxyCacheKey, saveCachedProxy } from '../lib/proxyCache'
 import { MAX_BPM, MIN_BPM, MIN_CONFIDENCE, detectTempo, type TempoEstimate } from '../lib/tempo'
@@ -413,6 +414,13 @@ export const useProject = create<ProjectState>()((set, get) => ({
         envelope: null,
         onset: null,
       }
+      diag.info(
+        `載入 ${id.toUpperCase()}`,
+        `${file.name}(${sizeMb.toFixed(0)} MB,${meta.width ?? '?'}×${meta.height ?? '?'},${(meta.durationMs / 1000).toFixed(1)}s)`,
+      )
+      if (needsProxy(meta.width, meta.height)) {
+        diag.info(`載入 ${id.toUpperCase()}`, '解析度偏高,會在背景轉成預覽版;轉好之前播放可能會頓')
+      }
       set((s) => {
         const clips = { ...s.clips, [id]: clip }
         // 換了素材就重新評估這台裝置追不追得上,不要留著上一組的判定
@@ -466,6 +474,7 @@ export const useProject = create<ProjectState>()((set, get) => ({
         // 原因一定要帶出來:「沒有音軌」和「瀏覽器解不開這種編碼」的處理方式完全不同
         const reason = err instanceof Error && err.message ? `(${err.message})` : ''
         console.warn(`[audio] ${file.name} 音訊分析失敗`, err)
+        diag.error(`音訊 ${id.toUpperCase()}`, `${file.name} 音訊分析失敗:${describeError(err)}`)
         set({
           align: {
             status: 'error',
@@ -475,6 +484,7 @@ export const useProject = create<ProjectState>()((set, get) => ({
         })
       }
     } catch (err) {
+      diag.error(`載入 ${id.toUpperCase()}`, `${file.name} 載入失敗:${describeError(err)}`)
       URL.revokeObjectURL(url)
       set({ loading: null })
       throw err
@@ -871,6 +881,7 @@ function scheduleProxy(id: ClipId, file: File, url: string) {
   const key = proxyCacheKey(file)
 
   const apply = (blob: Blob, message: string) => {
+    diag.info(`預覽版 ${id.toUpperCase()}`, `已套用(${(blob.size / 1048576).toFixed(1)} MB,${message})`)
     const previewUrl = URL.createObjectURL(blob)
     useProject.setState((s) => {
       const cur = s.clips[id]
@@ -937,6 +948,7 @@ function scheduleProxy(id: ClipId, file: File, url: string) {
       if (!stillCurrent()) return
       const message = err instanceof Error ? err.message : String(err)
       console.warn(`[proxy] ${file.name} 代理檔失敗,繼續用原檔預覽`, err)
+      diag.error(`預覽版 ${id.toUpperCase()}`, `轉檔失敗,繼續用原檔播放(原檔較吃效能,可能會卡):${message}`)
       setProxy({ status: 'error', progress: 0, message })
     } finally {
       if (proxyAborts[id] === ctrl) delete proxyAborts[id]

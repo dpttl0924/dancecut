@@ -12,11 +12,15 @@ import {
   correctDrift,
 } from '../lib/sync'
 import type { Clip, ClipId } from '../lib/types'
+import { describeError, diag } from '../lib/diagLog'
 
 export type VideoRefs = Record<ClipId, RefObject<HTMLVideoElement | null>>
 
 /** 同步回 store 的頻率。播放頭與時間顯示走 DOM 直寫,不受這個限制。 */
 const STORE_SYNC_INTERVAL_MS = 100
+
+/** 一幀超過這麼久就記成主執行緒卡頓(60fps 一幀是 16.7ms) */
+const LONG_FRAME_MS = 120
 
 /**
  * 播放同步引擎。
@@ -42,6 +46,7 @@ export function usePlaybackEngine(refs: VideoRefs) {
     let lastStoreSync = 0
     const strain = new SeekStrainMonitor()
     const cadence = new CorrectionCadence()
+    let lastMaster: ClipId | null = null
 
     const tick = () => {
       const now = performance.now()
@@ -56,6 +61,15 @@ export function usePlaybackEngine(refs: VideoRefs) {
       const inCountIn = isInCountIn(playbackClock.currentMs, map)
       const contentMs = projectToContent(playbackClock.currentMs, map)
       const master = playing && !inCountIn ? pickMaster(refs, clips, contentMs) : null
+
+      if (playing && delta > LONG_FRAME_MS && document.visibilityState === 'visible') {
+        diag.warn('主執行緒', `畫面停頓 ${Math.round(delta)}ms${busyHint(state)}`)
+      }
+      if (master && master !== lastMaster) {
+        diag.info('同步', `時鐘主控:影片 ${master.toUpperCase()}${lastMaster ? `(原本是 ${lastMaster.toUpperCase()})` : ''}`)
+      }
+      if (playing) lastMaster = master ?? lastMaster
+      else lastMaster = null
 
       if (playing && durationMs > 0) {
         if (master) {
@@ -100,7 +114,13 @@ export function usePlaybackEngine(refs: VideoRefs) {
           continue
         }
 
-        if (el.paused) void el.play().catch(() => {})
+        if (el.paused) {
+          void el.play().catch((err) => {
+            // pause() 打斷 play() 會拋 AbortError,這是正常的
+            if (err instanceof DOMException && err.name === 'AbortError') return
+            diag.error(`影片 ${id.toUpperCase()}`, `無法播放:${describeError(err)}`)
+          })
+        }
 
         if (id === master) {
           cadence.reset(el)
@@ -120,9 +140,20 @@ export function usePlaybackEngine(refs: VideoRefs) {
         const maxTrim = clip.volume > 0.01 ? AUDIBLE_MAX_TRIM : MUTED_MAX_TRIM
         const correction = correctDrift(targetSec - el.currentTime, rate, maxTrim)
         // 已經判定裝置追不上時就不再硬 seek —— 反覆 seek 的停頓比稍微不同步難用得多
-        if (correction.seek && !strain.strained(now)) {
-          el.currentTime = targetSec
-          if (strain.record(now)) useProject.getState().setSyncStrained(true)
+        if (correction.seek) {
+          const driftMs = Math.round((targetSec - el.currentTime) * 1000)
+          const who = `影片 ${id.toUpperCase()}`
+          const how = driftMs > 0 ? `落後 ${driftMs}ms` : `超前 ${-driftMs}ms`
+          if (!strain.strained(now)) {
+            diag.warn('同步', `${who} ${how},強制跳轉校正(會頓一下)`)
+            el.currentTime = targetSec
+            if (strain.record(now) && !useProject.getState().syncStrained) {
+              useProject.getState().setSyncStrained(true)
+              diag.error('同步', `5 秒內強制跳轉 3 次以上,判定裝置解碼追不上,暫停強制校正`)
+            }
+          } else {
+            diag.warn('同步', `${who} ${how},裝置追不上,只用變速慢慢追`)
+          }
         }
         setRate(el, correction.rate)
       }
@@ -242,4 +273,14 @@ export function setVolume(el: HTMLVideoElement, value: number) {
   if (last !== undefined && Math.abs(last - value) <= 0.01) return
   el.volume = value
   lastVolume.set(el, value)
+}
+
+/** 停頓時順便說一下有沒有背景工作在搶資源 */
+function busyHint(state: ReturnType<typeof useProject.getState>): string {
+  const jobs: string[] = []
+  for (const id of ['a', 'b'] as ClipId[]) {
+    if (state.proxy[id]?.status === 'running') jobs.push(`${id.toUpperCase()} 轉預覽版中`)
+  }
+  if (state.loading) jobs.push('載入中')
+  return jobs.length ? `(背景:${jobs.join('、')})` : ''
 }

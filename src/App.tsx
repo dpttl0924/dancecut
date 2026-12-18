@@ -11,12 +11,15 @@ import { CountInPanel } from "./components/CountInPanel";
 import { TrimPanel } from "./components/TrimPanel";
 import { CodecPanel } from "./components/CodecPanel";
 import { ExportPanel } from "./components/ExportPanel";
+import { LogPanel } from "./components/LogPanel";
 import { usePlaybackEngine } from "./hooks/usePlaybackEngine";
+import { useVideoDiagnostics } from "./hooks/useVideoDiagnostics";
 import { useMetronome } from "./hooks/useMetronome";
 import { DESKTOP_QUERY, useMediaQuery } from "./hooks/useMediaQuery";
 import { useProject } from "./store/useProject";
+import { useDiagLog } from "./lib/diagLog";
 
-type TabId = "clips" | "mode" | "align" | "trim" | "text" | "export";
+type TabId = "clips" | "mode" | "align" | "trim" | "text" | "export" | "log";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "clips", label: "影片" },
@@ -25,6 +28,7 @@ const TABS: { id: TabId; label: string }[] = [
   { id: "trim", label: "剪輯" },
   { id: "text", label: "標註" },
   { id: "export", label: "匯出" },
+  { id: "log", label: "Log" },
 ];
 
 export default function App() {
@@ -34,6 +38,7 @@ export default function App() {
   }).current;
 
   usePlaybackEngine(refs);
+  useVideoDiagnostics(refs);
   useMetronome();
 
   const isDesktop = useMediaQuery(DESKTOP_QUERY);
@@ -41,6 +46,7 @@ export default function App() {
   // 面板收起來,舞台高度大約多一倍 —— 看動作的時候不需要面板佔著
   const [panelOpen, setPanelOpen] = useState(true);
   const clipsLoaded = useProject((s) => Boolean(s.clips.a && s.clips.b));
+  const errorCount = useDiagLog((s) => s.entries.filter((e) => e.level === "error").length);
 
   const adjustTarget = useProject((s) => s.adjustTarget);
   const setAdjustTarget = useProject((s) => s.setAdjustTarget);
@@ -81,6 +87,7 @@ export default function App() {
         <ExportPanel refs={refs} />
       </>
     ),
+    log: <LogPanel />,
   };
 
   if (isDesktop) {
@@ -103,6 +110,7 @@ export default function App() {
             <AnnotationPanel />
             <CodecPanel />
             <ExportPanel refs={refs} />
+            <LogPanel />
           </aside>
         </main>
       </div>
@@ -153,6 +161,9 @@ export default function App() {
               )}
               {t.id === "align" && clipsLoaded && !active && (
                 <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-indigo-400 align-middle" />
+              )}
+              {t.id === "log" && errorCount > 0 && !active && (
+                <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-red-400 align-middle" />
               )}
             </button>
           );

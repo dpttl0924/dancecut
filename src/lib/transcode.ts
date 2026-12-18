@@ -1,3 +1,4 @@
+import { describeError, diag } from './diagLog'
 import {
   ALL_FORMATS,
   BlobSource,
@@ -47,6 +48,7 @@ export async function transcodeToMp4(file: Blob, opts: TranscodeOptions): Promis
   } catch (err) {
     if (signal?.aborted) throw err
     console.warn('[transcode] WebCodecs 轉檔失敗,改用即時錄製', err)
+    diag.warn('轉檔', `WebCodecs 轉檔失敗,改用即時錄製(較慢):${describeError(err)}`)
   }
   if (signal?.aborted) throw new DOMException('canceled', 'AbortError')
 
