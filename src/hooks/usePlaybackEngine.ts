@@ -7,6 +7,7 @@ import { playbackClock } from '../lib/playbackClock'
 import {
   AUDIBLE_MAX_TRIM,
   MUTED_MAX_TRIM,
+  CorrectionCadence,
   SeekStrainMonitor,
   correctDrift,
 } from '../lib/sync'
@@ -40,6 +41,7 @@ export function usePlaybackEngine(refs: VideoRefs) {
     let last = performance.now()
     let lastStoreSync = 0
     const strain = new SeekStrainMonitor()
+    const cadence = new CorrectionCadence()
 
     const tick = () => {
       const now = performance.now()
@@ -90,16 +92,18 @@ export function usePlaybackEngine(refs: VideoRefs) {
         setVolume(el, clip.volume)
 
         if (!clipsRunning || !inRange) {
+          cadence.reset(el)
           if (!el.paused) el.pause()
           setRate(el, rate)
           // 暫停時要跟上播放頭,否則拖時間軸畫面不會動
-          if (Math.abs(el.currentTime - targetSec) > 0.004) el.currentTime = targetSec
+          if (!el.seeking && Math.abs(el.currentTime - targetSec) > 0.004) el.currentTime = targetSec
           continue
         }
 
         if (el.paused) void el.play().catch(() => {})
 
         if (id === master) {
+          cadence.reset(el)
           setRate(el, rate)
           continue
         }
@@ -107,6 +111,10 @@ export function usePlaybackEngine(refs: VideoRefs) {
         // 還在載入(例如剛從原檔換成代理檔)或上一個 seek 還沒完成時,量到的誤差不可信。
         // 這時候再 seek 只會讓解碼器一直重來,還會被誤判成「裝置追不上」。
         if (el.readyState < 2 || el.seeking) continue
+
+        // 1% 量化仍可能在邊界每幀來回跳。校正最多每秒四次,
+        // 播放、音量、主控時鐘與手動拖曳仍維持原本的更新頻率。
+        if (!cadence.due(el, now)) continue
 
         // 靜音的那支可以用大一點的修正幅度,反正沒有聲音會被聽出來
         const maxTrim = clip.volume > 0.01 ? AUDIBLE_MAX_TRIM : MUTED_MAX_TRIM

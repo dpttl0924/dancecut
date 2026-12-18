@@ -66,6 +66,24 @@ export const TRIM_GAIN = 2
  */
 export const RATE_STEP = 0.01
 
+/** 量化只能限制幅度,不能限制頻率。讓媒體管線有時間套用上次的校正。 */
+export const CORRECTION_INTERVAL_MS = 250
+
+export class CorrectionCadence {
+  private last = new WeakMap<object, number>()
+
+  due(source: object, nowMs: number): boolean {
+    const previous = this.last.get(source)
+    if (previous !== undefined && nowMs - previous < CORRECTION_INTERVAL_MS) return false
+    this.last.set(source, nowMs)
+    return true
+  }
+
+  reset(source: object) {
+    this.last.delete(source)
+  }
+}
+
 /**
  * 在這段時間內硬 seek 超過 STRAIN_SEEK_LIMIT 次,就判定這台裝置追不上。
  *

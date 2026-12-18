@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   AUDIBLE_MAX_TRIM,
+  CorrectionCadence,
   DEADBAND_S,
   HARD_SEEK_S,
   MUTED_MAX_TRIM,
@@ -18,6 +19,36 @@ import {
  * 用死區當終止條件會跑到天荒地老。這個值是「實務上已經看不出來」的門檻。
  */
 const CONVERGED_S = DEADBAND_S + 0.01
+
+describe('CorrectionCadence', () => {
+  it('60fps 下誤差跨越量化邊界時,一秒最多改速四次', () => {
+    const cadence = new CorrectionCadence()
+    const source = {}
+    let rate = 1
+    let writes = 0
+    for (let frame = 0; frame < 60; frame++) {
+      if (!cadence.due(source, frame * 1000 / 60)) continue
+      const next = correctDrift(frame % 2 ? 0.049 : 0.041, 1).rate
+      if (rate !== next) writes++
+      rate = next
+    }
+    expect(writes).toBeGreaterThan(0)
+    expect(writes).toBeLessThanOrEqual(4)
+  })
+
+  it('各影片獨立計時,暫停或換主控後可以立刻重新校正', () => {
+    const cadence = new CorrectionCadence()
+    const a = {}
+    const b = {}
+    expect(cadence.due(a, 0)).toBe(true)
+    expect(cadence.due(b, 0)).toBe(true)
+    expect(cadence.due(a, 100)).toBe(false)
+    cadence.reset(a)
+    expect(cadence.due(a, 100)).toBe(true)
+    expect(cadence.due(b, 249)).toBe(false)
+    expect(cadence.due(b, 250)).toBe(true)
+  })
+})
 
 /** 反覆套用修正,回傳誤差收斂到 CONVERGED_S 以內需要幾秒 */
 function secondsToConverge(startError: number, maxTrim: number): number {
