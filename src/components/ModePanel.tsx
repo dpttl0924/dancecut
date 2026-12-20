@@ -17,7 +17,7 @@ const MODES: { id: CompareMode; label: string; hint: string }[] = [
 
 const ASPECTS: AspectRatio[] = ['9:16', '1:1', '16:9']
 
-export function ModePanel() {
+export function ModePanel({ simple = false }: { simple?: boolean }) {
   const aspect = useProject((s) => s.aspect)
   const setAspect = useProject((s) => s.setAspect)
   const mode = useProject((s) => s.mode)
@@ -44,7 +44,7 @@ export function ModePanel() {
     coverage < 0.75 && suggestion !== aspect && suggestedCoverage > coverage + 0.1
 
   return (
-    <Panel title="輸出比例與對比模式">
+    <Panel title={simple ? '封面比例' : '輸出比例與對比模式'}>
       <div className="grid grid-cols-3 gap-1">
         {ASPECTS.map((a) => (
           <Button key={a} active={aspect === a} onClick={() => setAspect(a)}>
@@ -69,7 +69,7 @@ export function ModePanel() {
         </p>
       )}
 
-      <div className="grid grid-cols-4 gap-1 border-t border-white/10 pt-2">
+      {!simple && <><div className="grid grid-cols-4 gap-1 border-t border-white/10 pt-2">
         {MODES.map((m) => (
           <Button key={m.id} active={mode === m.id} onClick={() => setMode(m.id)}>
             {m.label}
@@ -118,6 +118,7 @@ export function ModePanel() {
           format={(v) => `${(v * 100).toFixed(0)}%`}
         />
       )}
+      </>}
     </Panel>
   )
 }

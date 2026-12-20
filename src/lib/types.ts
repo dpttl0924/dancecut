@@ -94,6 +94,8 @@ export interface Clip {
   envelope: Float32Array | null
   /** 音訊分析花了幾秒。顯示給使用者看,手機上慢在哪裡才有線索 */
   analysisSec?: number
+  /** iPhone 預設錄的 HDR(HLG / 10-bit)。匯出到 canvas 時顏色可能跟預覽不一樣 */
+  hdr?: boolean
   /** 起音強度包絡(envelope 的正向差分),自動對齊實際比對的就是它 */
   onset: Float32Array | null
 }

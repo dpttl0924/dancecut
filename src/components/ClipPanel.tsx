@@ -16,7 +16,7 @@ const FPS_OPTIONS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 120]
 /** 每按一次縮放的倍率。10% 夠細,又不會按到手痠。 */
 const ZOOM_STEP = 1.1
 
-export function ClipPanel({ id }: { id: ClipId }) {
+export function ClipPanel({ id, purpose = 'compare' }: { id: ClipId; purpose?: 'compare' | 'cover' | 'music' }) {
   const clip = useProject((s) => s.clips[id])
   const loading = useProject((s) => s.loading)
   const proxy = useProject((s) => s.proxy[id])
@@ -55,7 +55,7 @@ export function ClipPanel({ id }: { id: ClipId }) {
 
   return (
     <Panel
-      title={`影片 ${label}`}
+      title={purpose === 'music' ? '音樂素材' : purpose === 'cover' ? '封面來源影片' : `影片 ${label}`}
       right={
         clip ? (
           <Button variant="ghost" onClick={() => removeClip(id)}>
@@ -78,7 +78,7 @@ export function ClipPanel({ id }: { id: ClipId }) {
         id={inputId}
         ref={fileRef}
         type="file"
-        accept={MEDIA_ACCEPT}
+        accept={purpose === 'cover' ? 'video/*,.mov,.mp4,.m4v,.webm' : MEDIA_ACCEPT}
         className="sr-only"
         onChange={(e) => void pick(e.target.files?.[0])}
       />
@@ -91,12 +91,12 @@ export function ClipPanel({ id }: { id: ClipId }) {
             e.preventDefault()
             void pick(e.dataTransfer.files?.[0])
           }}
-          className="block cursor-pointer rounded-md border border-dashed border-white/20 px-3 py-7 text-center text-xs text-white/40 hover:border-indigo-400 hover:text-white/70"
+          className="upload-zone"
         >
           {busy ? (
             <span className="text-indigo-300">{loading!.stage}</span>
           ) : (
-            `點擊選擇影片或音檔 ${label}(或拖放到這裡)`
+            <><span className="upload-plus">＋</span><strong>{purpose === 'music' ? '選擇音檔或影片' : purpose === 'cover' ? '選擇一段影片' : `選擇影片 ${label}`}</strong><span>{purpose === 'music' ? 'MP3、WAV、M4A 或影片中的音樂' : '點一下匯入，也可以拖曳檔案'}</span></>
           )}
         </label>
       ) : (
@@ -112,10 +112,16 @@ export function ClipPanel({ id }: { id: ClipId }) {
                 ? ` · 音訊已分析${clip.analysisSec !== undefined ? `(${clip.analysisSec.toFixed(1)}s)` : ''}`
                 : ' · 音訊分析中…'}
             </div>
+            {clip.hdr && (
+              <div className="text-amber-300/90">
+                HDR 影片:匯出後顏色可能偏灰或過曝,跟預覽不同。可在 iPhone「設定 → 相機 → 錄影」關掉 HDR。
+              </div>
+            )}
             <ProxyStatus status={proxy.status} progress={proxy.progress} message={proxy.message} />
           </div>
 
-          <Field label={`時間偏移 ${formatSeconds(clip.offsetMs)}`}>
+          <details className="advanced"><summary>{purpose === 'music' ? '素材音量與設定' : '畫面與素材設定'}</summary>
+          {purpose === 'compare' && <Field label={`時間偏移 ${formatSeconds(clip.offsetMs)}`}>
             <div className="flex flex-wrap gap-1">
               {/* 粗調在時間軸上拖,這裡只留拖不出來的精度 */}
               <Button onClick={() => nudgeOffset(id, -1000 / clip.fps)}>◀ 一格</Button>
@@ -129,9 +135,9 @@ export function ClipPanel({ id }: { id: ClipId }) {
               {clip.fps}fps,一格 {(1000 / clip.fps).toFixed(0)}ms)。
               影格率是載入時實測的,量錯的話可以在下面改。
             </p>
-          </Field>
+          </Field>}
 
-          <Button
+          {purpose !== 'music' && !isAudioOnly(clip) && <><Button
             variant={clip.transform.mirrored ? 'primary' : 'default'}
             className="w-full"
             onClick={() => toggleMirror(id)}
@@ -218,6 +224,7 @@ export function ClipPanel({ id }: { id: ClipId }) {
             </div>
           </div>
 
+          </>}
           <Slider
             label="音量"
             value={clip.volume}
@@ -234,7 +241,7 @@ export function ClipPanel({ id }: { id: ClipId }) {
             </p>
           )}
 
-          <div className="flex items-end gap-2">
+          {purpose !== 'music' && <div className="flex items-end gap-2">
             <Field label="影格率(自動偵測)">
               <select
                 className={inputClass}
@@ -258,9 +265,11 @@ export function ClipPanel({ id }: { id: ClipId }) {
             >
               {busy ? loading!.stage : '換片'}
             </label>
-          </div>
+          </div>}
 
-          {!isAudioOnly(clip) && <ConvertToMp4 clip={clip} />}
+          {purpose !== 'music' && !isAudioOnly(clip) && <ConvertToMp4 clip={clip} />}
+          </details>
+          <label htmlFor={inputId} className="replace-source">更換素材</label>
         </>
       )}
 

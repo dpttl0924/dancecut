@@ -2,6 +2,7 @@ import { countInDurationMs, countInPlan, playRange, useProject } from '../store/
 import { createClick } from './metronome'
 import { encodeWav } from './wav'
 import type { Clip, ClipId } from './types'
+import { describeError, diag } from './diagLog'
 
 /**
  * 純音訊匯出。
@@ -33,6 +34,7 @@ export interface AudioExportOptions {
   /** 整體音量,0..1。套在混音之後、編碼之前,所以素材音量與節拍器都一起縮。 */
   gain?: number
   onProgress?: (ratio: number) => void
+  onWarning?: (message: string) => void
 }
 
 export interface AudioExportResult {
@@ -61,16 +63,53 @@ export interface RenderOptions {
   onProgress?: (ratio: number) => void
   /** 整體音量,預設 1(不動)。影片匯出走預設值,音訊匯出才會給。 */
   gain?: number
+  /** 某支素材的聲音放不進去時通知。以前是默默變成無聲,使用者要到播放成品才發現 */
+  onWarning?: (message: string) => void
 }
 
-/** blob: URL 讀得回原始資料,所以不必為了匯出額外保留 File 物件 */
-async function decodeClip(ctx: BaseAudioContext, clip: Clip): Promise<AudioBuffer | null> {
-  try {
-    const res = await fetch(clip.url)
-    return await ctx.decodeAudioData(await res.arrayBuffer())
-  } catch {
-    return null
+/**
+ * 小於這個大小才走 decodeAudioData(整檔讀進記憶體、整支解碼)。
+ * 跟載入分析用同一個門檻,理由見 audio.ts 的 DIRECT_DECODE_LIMIT。
+ */
+const DIRECT_DECODE_LIMIT = 150 * 1024 * 1024
+
+interface DecodedClip {
+  buffer: AudioBuffer
+  /** buffer 第 0 個取樣對應素材的第幾秒 */
+  fromSec: number
+}
+
+/**
+ * 解出這支素材 [fromSec, toSec) 的聲音。
+ *
+ *   小檔案   decodeAudioData:不用下載 mediabunny,最快
+ *   大檔案   串流只解需要的那一段 —— iPhone 的 4K 影片整支讀進記憶體會讓 iPad 分頁被回收
+ *   失敗時   (例如 iPhone 空間音訊多帶一條 APAC 軌被拒)也改走串流,它會自己挑解得開的音軌
+ *
+ * blob: URL 讀得回原始資料,所以不必為了匯出額外保留 File 物件。
+ */
+async function decodeClip(
+  ctx: BaseAudioContext,
+  clip: Clip,
+  fromSec: number,
+  toSec: number,
+): Promise<DecodedClip> {
+  const file = await fetch(clip.url).then((r) => r.blob())
+  const failures: string[] = []
+  if (file.size <= DIRECT_DECODE_LIMIT) {
+    try {
+      return { buffer: await ctx.decodeAudioData(await file.arrayBuffer()), fromSec: 0 }
+    } catch (err) {
+      failures.push(describeError(err))
+    }
   }
+  try {
+    const { decodeAudioRange } = await import('./audioRangeDecode')
+    return { buffer: await decodeAudioRange(ctx, file, fromSec, toSec), fromSec }
+  } catch (err) {
+    failures.push(describeError(err))
+  }
+  throw new Error(failures.join(';'))
 }
 
 /**
@@ -84,7 +123,7 @@ async function decodeClip(ctx: BaseAudioContext, clip: Clip): Promise<AudioBuffe
 export async function renderMixedAudio(
   opts: RenderOptions = {},
 ): Promise<AudioBuffer | null> {
-  const { onProgress, gain = 1 } = opts
+  const { onProgress, gain = 1, onWarning } = opts
   const state = useProject.getState()
   const range = playRange(state)
   if (range.durationMs <= 0) return null
@@ -110,23 +149,34 @@ export async function renderMixedAudio(
     const clip = state.clips[id]
     if (!clip || clip.volume <= 0) continue
 
-    const buffer = await decodeClip(ctx, clip)
-    if (!buffer) continue
-
     // 這支素材從內容時間 offsetMs 開始;保留的段落從 keepFromMs 開始。
     // 兩者取晚的那個當作實際要放的起點。
     const startContentMs = Math.max(keepFromMs, clip.offsetMs)
     const whenSec = (countInMs + startContentMs - keepFromMs) / 1000
-    // 起點落在素材中間的話,從 buffer 的對應位置切進去
+    // 起點落在素材中間的話,從素材的對應位置切進去
     const seekSec = (startContentMs - clip.offsetMs) / 1000
-    if (seekSec >= buffer.duration) continue
+    const keepToMs = keepFromMs + range.durationMs - countInMs
+    const untilSec = Math.min(clip.durationMs, keepToMs - clip.offsetMs) / 1000
+    if (seekSec >= untilSec) continue
+
+    let decoded: DecodedClip
+    try {
+      decoded = await decodeClip(ctx, clip, seekSec, untilSec)
+    } catch (err) {
+      const message = `影片 ${id.toUpperCase()}(${clip.name})的聲音解不開,成品裡不會有這支的聲音:${describeError(err)}`
+      diag.error('匯出音訊', message)
+      onWarning?.(message)
+      continue
+    }
+    const { buffer, fromSec } = decoded
+    if (seekSec - fromSec >= buffer.duration) continue
 
     const source = ctx.createBufferSource()
     source.buffer = buffer
     const gain = ctx.createGain()
     gain.gain.value = clip.volume
     source.connect(gain).connect(master)
-    source.start(whenSec, seekSec)
+    source.start(whenSec, seekSec - fromSec)
     mixed++
     // 兩支素材各佔解碼階段的一半 —— 之前是 0.05 + 0.35 × mixed,
     // 第二支就會跳到 0.75,接著又被後面的 0.5 拉回去,進度條會倒退
@@ -153,7 +203,7 @@ export async function renderMixedAudio(
 export async function exportAudio(
   opts: AudioExportOptions = {},
 ): Promise<AudioExportResult> {
-  const { format = 'wav', gain = 1, onProgress } = opts
+  const { format = 'wav', gain = 1, onProgress, onWarning } = opts
   const state = useProject.getState()
   const range = playRange(state)
   if (range.durationMs <= 0) throw new Error('輸出範圍是空的')
@@ -168,7 +218,7 @@ export async function exportAudio(
   */
   const mp3 = format === 'mp3' ? await import('./mp3Export') : null
 
-  const rendered = await renderMixedAudio({ onProgress, gain })
+  const rendered = await renderMixedAudio({ onProgress, gain, onWarning })
   if (!rendered) throw new Error('沒有可匯出的聲音')
   onProgress?.(ENCODE_STARTS_AT)
 

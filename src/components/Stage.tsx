@@ -22,6 +22,7 @@ import type { VideoRefs } from '../hooks/usePlaybackEngine'
 
 interface StageProps {
   refs: VideoRefs
+  emptyMessage?: string
 }
 
 /** 手勢中的暫存狀態。放在 ref 裡,不進 React state,避免每次移動都 re-render。 */
@@ -45,7 +46,7 @@ interface GestureState {
  * 內部所有位置與尺寸都用百分比(字級用 cqw)表示。
  * 幾何數字仍然全部來自 layout.ts,只是在寫進 CSS 前換算成相對單位。
  */
-export function Stage({ refs }: StageProps) {
+export function Stage({ refs, emptyMessage = '載入兩段影片後開始對比' }: StageProps) {
   const boxRef = useRef<HTMLDivElement>(null)
 
   const clips = useProject((s) => s.clips)
@@ -311,7 +312,7 @@ export function Stage({ refs }: StageProps) {
 
         {!clips.a && !clips.b && (
           <div className="absolute inset-0 grid place-items-center px-6 text-center text-sm text-white/40">
-            載入兩段影片後開始對比
+            {emptyMessage}
           </div>
         )}
       </div>

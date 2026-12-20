@@ -35,7 +35,7 @@ export function Button({
 }: ButtonProps) {
   // min-h-9 是觸控目標的底線;touch-manipulation 拿掉手機上的 300ms 點擊延遲
   const base =
-    'inline-flex min-h-9 items-center justify-center rounded-md px-3 text-xs font-medium transition touch-manipulation select-none disabled:cursor-not-allowed disabled:opacity-40'
+    'inline-flex min-h-11 items-center justify-center rounded-xl px-3 text-sm font-medium transition touch-manipulation select-none disabled:cursor-not-allowed disabled:opacity-40'
   const styles = {
     default: 'bg-white/10 hover:bg-white/20 text-white/90',
     primary: 'bg-indigo-500 hover:bg-indigo-400 text-white',
@@ -94,4 +94,4 @@ export function Field({ label, children }: { label: string; children: ReactNode 
 
 // text-base 在 iOS Safari 是必要的:字級小於 16px 時,聚焦輸入框會自動放大整個頁面
 export const inputClass =
-  'min-h-9 w-full rounded-md bg-black/40 px-2 py-1.5 text-base text-white/90 ring-1 ring-white/10 outline-none focus:ring-indigo-400 sm:text-xs'
+  'min-h-11 w-full rounded-lg bg-black/30 px-3 py-2 text-base text-white/90 ring-1 ring-white/10 outline-none focus:ring-indigo-400'

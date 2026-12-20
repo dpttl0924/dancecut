@@ -43,13 +43,23 @@ export interface CaptureOptions {
   keyFrameInterval: number
   onProgress?: (ratio: number) => void
   signal?: AbortSignal
+  /**
+   * 回傳 true 時先暫停錄製。
+   *
+   * 錄製靠的是第三支 <video> 在播,使用者同時在預覽播兩支的話,
+   * iPad 要同時解三支 —— 正在看的那兩支就開始頓。預覽播放優先,轉檔晚一點好沒關係。
+   */
+  holdWhile?: () => boolean
 }
+
+/** 每隔多久檢查一次要不要讓路給預覽播放 */
+const HOLD_POLL_MS = 250
 
 /** 編碼器排隊超過這麼多格就先暫停播放,等它消化 —— 寧可慢一點也不要掉格 */
 const MAX_QUEUED_FRAMES = 6
 
 export async function captureToMp4(file: Blob, opts: CaptureOptions): Promise<Blob> {
-  const { width, height, maxFps, bitrate, keyFrameInterval, onProgress, signal } = opts
+  const { width, height, maxFps, bitrate, keyFrameInterval, onProgress, signal, holdWhile } = opts
   if (typeof HTMLVideoElement === 'undefined' || !('requestVideoFrameCallback' in HTMLVideoElement.prototype)) {
     throw new Error('這個瀏覽器不支援逐格擷取(requestVideoFrameCallback)')
   }
@@ -145,16 +155,30 @@ export async function captureToMp4(file: Blob, opts: CaptureOptions): Promise<Bl
         reject(err)
       }
 
+      let held = false
       const resumeWhenVisible = () => {
-        if (document.visibilityState === 'visible' && !finished && queued < MAX_QUEUED_FRAMES) {
+        if (document.visibilityState === 'visible' && !finished && !held && queued < MAX_QUEUED_FRAMES) {
           void video.play().catch(() => {})
         }
       }
       document.addEventListener('visibilitychange', resumeWhenVisible)
+      const holdTimer = holdWhile
+        ? setInterval(() => {
+            const want = holdWhile()
+            if (want && !held) {
+              held = true
+              video.pause()
+            } else if (!want && held) {
+              held = false
+              resumeWhenVisible()
+            }
+          }, HOLD_POLL_MS)
+        : undefined
       const onAbort = () => fail(new DOMException('canceled', 'AbortError'))
       signal?.addEventListener('abort', onAbort)
       if (signal?.aborted) onAbort()
       detach = () => {
+        clearInterval(holdTimer)
         document.removeEventListener('visibilitychange', resumeWhenVisible)
         signal?.removeEventListener('abort', onAbort)
       }

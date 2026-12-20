@@ -63,11 +63,13 @@ const analysesInFlight = new Set<Promise<unknown>>()
 async function waitForAnalyses() {
   while (analysesInFlight.size > 0) await Promise.allSettled([...analysesInFlight])
 }
-const proxyAborts: Partial<Record<ClipId, AbortController>> = {}
+const proxyAborts = new Map<string, AbortController>()
 
-function cancelProxy(id: ClipId, clip: Clip | null) {
-  proxyAborts[id]?.abort()
-  delete proxyAborts[id]
+function cancelProxy(clip: Clip | null) {
+  if (clip) {
+    proxyAborts.get(clip.url)?.abort()
+    proxyAborts.delete(clip.url)
+  }
   if (clip?.previewUrl) URL.revokeObjectURL(clip.previewUrl)
 }
 
@@ -355,7 +357,7 @@ export function contentDurationMs(s: {
   return Math.max(0, s.durationMs - countInDurationMs(s))
 }
 
-export const useProject = create<ProjectState>()((set, get) => ({
+export const createProject = () => create<ProjectState>()((set, get) => ({
   clips: { a: null, b: null },
   // 手機拍的舞蹈影片幾乎都是直式,預設就給直式輸出
   aspect: '9:16',
@@ -390,7 +392,7 @@ export const useProject = create<ProjectState>()((set, get) => ({
 
   async loadClip(id, file) {
     const prev = get().clips[id]
-    cancelProxy(id, prev)
+    cancelProxy(prev)
     if (prev) URL.revokeObjectURL(prev.url)
 
     const sizeMb = file.size / 1048576
@@ -438,7 +440,7 @@ export const useProject = create<ProjectState>()((set, get) => ({
         }
       })
 
-      if (needsProxy(meta.width, meta.height)) scheduleProxy(id, file, url)
+      if (needsProxy(meta.width, meta.height)) scheduleProxy(id, file, url, { getState: get, setState: set })
 
       /*
         格率背景實測。不擋 UI —— 量測要真的播一小段(見 frameRate.ts),
@@ -447,6 +449,27 @@ export const useProject = create<ProjectState>()((set, get) => ({
         補回去之前要再確認一次:素材可能已經被換掉,使用者也可能自己先改過。
         兩種情況都不該被這個遲到的結果蓋掉。
       */
+      // 編碼與 HDR:只讀檔頭,記在 Log,HDR 另外在影片卡片上提示
+      void import('../lib/mediaInfo')
+        .then((m) => m.probeMediaInfo(file))
+        .then((info) => {
+          if (!info) return
+          const tag = `載入 ${id.toUpperCase()}`
+          diag.info(tag, `視訊編碼 ${info.codec ?? '未知'}${info.hdr ? '、HDR' : ''}`)
+          if (!info.hdr) return
+          diag.warn(
+            tag,
+            'HDR 影片(iPhone 預設)。匯出成品的顏色可能偏灰或過曝,跟預覽不一樣;' +
+              '介意的話在「設定 → 相機 → 錄影」關掉 HDR 影片再錄',
+          )
+          set((s) => {
+            const cur = s.clips[id]
+            if (!cur || cur.url !== url) return s
+            return { clips: { ...s.clips, [id]: { ...cur, hdr: true } } }
+          })
+        })
+        .catch(() => {})
+
       void measureClipFps(url)
         .catch(() => null)
         .then((fps) => {
@@ -493,7 +516,7 @@ export const useProject = create<ProjectState>()((set, get) => ({
 
   removeClip(id) {
     const prev = get().clips[id]
-    cancelProxy(id, prev)
+    cancelProxy(prev)
     if (prev) URL.revokeObjectURL(prev.url)
     set((s) => {
       const clips = { ...s.clips, [id]: null }
@@ -871,19 +894,19 @@ function formatEta(sec: number): string {
   return sec >= 60 ? `${Math.floor(sec / 60)} 分 ${sec % 60} 秒` : `${sec} 秒`
 }
 
-function scheduleProxy(id: ClipId, file: File, url: string) {
+function scheduleProxy(id: ClipId, file: File, url: string, project: Pick<ReturnType<typeof createProject>, 'getState' | 'setState'>) {
   const ctrl = new AbortController()
-  proxyAborts[id] = ctrl
-  const stillCurrent = () => !ctrl.signal.aborted && useProject.getState().clips[id]?.url === url
+  proxyAborts.set(url, ctrl)
+  const stillCurrent = () => !ctrl.signal.aborted && project.getState().clips[id]?.url === url
   const setProxy = (p: ProxyState) =>
-    useProject.setState((s) => ({ proxy: { ...s.proxy, [id]: p } }))
+    project.setState((s) => ({ proxy: { ...s.proxy, [id]: p } }))
 
   const key = proxyCacheKey(file)
 
   const apply = (blob: Blob, message: string) => {
     diag.info(`預覽版 ${id.toUpperCase()}`, `已套用(${(blob.size / 1048576).toFixed(1)} MB,${message})`)
     const previewUrl = URL.createObjectURL(blob)
-    useProject.setState((s) => {
+    project.setState((s) => {
       const cur = s.clips[id]
       if (!cur || cur.url !== url) {
         URL.revokeObjectURL(previewUrl)
@@ -911,6 +934,8 @@ function scheduleProxy(id: ClipId, file: File, url: string) {
       let capturing = false
       const blob = await buildProxy(file, {
         signal: ctrl.signal,
+        // 即時錄製會跟預覽搶解碼器:使用者在播的時候先暫停,停下來再繼續
+        holdWhile: () => project.getState().playing,
         onMethod: (method) => {
           capturing = method === 'capture'
           phaseStart = performance.now()
@@ -951,7 +976,7 @@ function scheduleProxy(id: ClipId, file: File, url: string) {
       diag.error(`預覽版 ${id.toUpperCase()}`, `轉檔失敗,繼續用原檔播放(原檔較吃效能,可能會卡):${message}`)
       setProxy({ status: 'error', progress: 0, message })
     } finally {
-      if (proxyAborts[id] === ctrl) delete proxyAborts[id]
+      if (proxyAborts.get(url) === ctrl) proxyAborts.delete(url)
     }
   }
 
@@ -960,9 +985,27 @@ function scheduleProxy(id: ClipId, file: File, url: string) {
     if (!stillCurrent()) return
     if (cached) {
       apply(cached, '沿用上次轉好的')
-      if (proxyAborts[id] === ctrl) delete proxyAborts[id]
+      if (proxyAborts.get(url) === ctrl) proxyAborts.delete(url)
       return
     }
     proxyQueue = proxyQueue.then(convert)
   })
+}
+
+// UI 與匯出沿用同一個入口；背景工作則持有自己的 store，不會寫到另一個工具。
+const projects = { compare: createProject(), cover: createProject(), music: createProject() }
+export type Workspace = keyof typeof projects
+let activeProject = projects.compare
+export const useProject = new Proxy(projects.compare, {
+  apply: (_target, thisArg, args) => Reflect.apply(activeProject, thisArg, args),
+  get: (_target, key) => Reflect.get(activeProject, key),
+})
+
+export function activateWorkspace(workspace: Workspace) {
+  activeProject.getState().setPlaying(false)
+  activeProject.getState().setAdjustTarget(null)
+  activeProject.getState().setCropTarget(null)
+  activeProject = projects[workspace]
+  playbackClock.currentMs = activeProject.getState().currentMs
+  if (workspace !== 'compare') activeProject.getState().setMode('overlay')
 }

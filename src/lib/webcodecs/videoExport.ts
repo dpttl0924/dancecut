@@ -1,7 +1,7 @@
 import {
   AudioBufferSource,
-  BufferTarget,
   CanvasSource,
+  StreamTarget,
   Mp4OutputFormat,
   Output,
   QUALITY_HIGH,
@@ -12,7 +12,7 @@ import {
   type CodecChoice,
   type OutputContainer,
 } from './capabilities'
-import { createFrameSource, type FrameSource } from './frameSource'
+import { createElementFrameSource, createFrameSource, type FrameSource } from './frameSource'
 import { composeTimeline, type CompositeTrack } from './composite'
 import { probeDecodability, summariseBlockers, summariseRates } from './decodeProbe'
 import { renderFrame } from '../renderer'
@@ -21,6 +21,7 @@ import { renderMixedAudio } from '../audioExport'
 import { playRange, timelineMap, useProject } from '../../store/useProject'
 import { ASPECT_SIZES, isAudioOnly, type ClipId } from '../types'
 import { DEFAULT_FPS } from '../frameRate'
+import { BlobWriter } from '../blobWriter'
 
 /**
  * WebCodecs 匯出。
@@ -49,6 +50,8 @@ export interface WebCodecsExportResult {
   avgFps: number
   /** 素材格率的說明,沒什麼好講的時候是 null */
   note: string | null
+  /** 某支素材的聲音沒放進去等問題。匯出還是成功了,但使用者一定要知道 */
+  warnings: string[]
 }
 
 export interface WebCodecsExportOptions {
@@ -66,6 +69,13 @@ export class WebCodecsUnavailableError extends Error {
 }
 
 const makeEven = (n: number) => Math.max(2, Math.round(n / 2) * 2)
+
+/**
+ * 有素材走播放器逐格 seek 時,跑了這麼久就估一下總耗時。
+ * 估出來比即時錄製(≈ 輸出長度)的這個倍數還慢,就放棄改走即時錄製。
+ */
+const ELEMENT_PROBE_SEC = 6
+const ELEMENT_SLOW_FACTOR = 1.2
 
 /**
  * WebM 用 `WebMOutputFormat` 而不是 `MkvOutputFormat`。
@@ -122,8 +132,16 @@ export async function exportWithWebCodecs(
     probes.push(await probeDecodability(id, blob))
   }
 
-  const blocked = summariseBlockers(probes)
-  if (blocked) throw new WebCodecsUnavailableError(blocked)
+  /*
+    WebCodecs 解不開的素材,改用播放器逐格 seek 取畫面,另一支照樣離線解碼。
+    能走到匯出這一步,代表播放器本來就播得動它(載入時就檢查過了)。
+    兩支都解不開的話就沒有快的那一支可以撐場,直接走即時錄製比較快。
+  */
+  const blockedIds = new Set(probes.filter((p) => !p.decodable).map((p) => p.id))
+  if (blockedIds.size > 0 && blockedIds.size === probes.length) {
+    throw new WebCodecsUnavailableError(summariseBlockers(probes) ?? '素材無法解碼')
+  }
+  const blockedNote = summariseBlockers(probes)
 
   /*
     順手把量到的格率寫回素材。
@@ -145,9 +163,11 @@ export async function exportWithWebCodecs(
   const contentStartMs = projectToContent(range.startMs, map)
   const contentEndMs = projectToContent(range.endMs, map)
 
+  // 成品分段寫成 Blob,不整個放在記憶體裡(見 blobWriter.ts)
+  const writer = new BlobWriter()
   const output = new Output({
     format: outputFormatFor(caps.choice.container),
-    target: new BufferTarget(),
+    target: new StreamTarget(writer.stream(), { chunked: true, chunkSize: 4 * 1024 * 1024 }),
   })
 
   const videoSource = new CanvasSource(canvas, {
@@ -159,7 +179,10 @@ export async function exportWithWebCodecs(
   output.addVideoTrack(videoSource)
 
   // 音訊直接沿用既有的離線混音 —— 它已經處理好偏移、音量與預備拍的節拍器
-  const mixed = caps.choice.audio ? await renderMixedAudio() : null
+  const warnings: string[] = []
+  const mixed = caps.choice.audio
+    ? await renderMixedAudio({ onWarning: (m) => warnings.push(m) })
+    : null
   if (mixed && caps.choice.audio) {
     const audioSource = new AudioBufferSource({
       codec: caps.choice.audio,
@@ -182,17 +205,35 @@ export async function exportWithWebCodecs(
       const clip = state.clips[id]
       const blob = blobs[id]
       if (!clip || isAudioOnly(clip) || !blob) continue
-      const source = await createFrameSource(
-        blob,
-        Math.max(0, contentStartMs - clip.offsetMs) / 1000,
-        Math.min(clip.durationMs, contentEndMs - clip.offsetMs) / 1000,
-      )
+      // 最多需要多少像素:整張輸出的長邊,再乘上使用者放大與裁切的倍數。
+      // 寬鬆估計(沒扣掉分割後格子只佔一半),寧可多解一點也不要糊
+      const crop = clip.crop ?? { w: 1, h: 1 }
+      const zoom = Math.max(1, clip.transform.scale) / Math.max(0.05, Math.min(crop.w, crop.h))
+      const fromSec = Math.max(0, contentStartMs - clip.offsetMs) / 1000
+      const toSec = Math.min(clip.durationMs, contentEndMs - clip.offsetMs) / 1000
+      const maxLong = Math.ceil(Math.max(canvas.width, canvas.height) * zoom)
+      const source = blockedIds.has(id)
+        ? await createElementFrameSource(clip.url, fromSec, toSec, clip.fps || DEFAULT_FPS, maxLong)
+        : await createFrameSource(blob, fromSec, toSec, maxLong)
       sources.push(source)
       tracks.push({ id, clip, source, used: 0 })
     }
 
+    const loopStart = performance.now()
+    let checkedSpeed = blockedIds.size === 0
     for await (const frame of composeTimeline(tracks, map, range.startMs, range.endMs)) {
       if (signal?.aborted) throw new Error('已取消')
+
+      if (!checkedSpeed) {
+        const elapsedSec = (performance.now() - loopStart) / 1000
+        const done = (frame.atMs - range.startMs) / range.durationMs
+        if (elapsedSec >= ELEMENT_PROBE_SEC) {
+          checkedSpeed = true
+          if (done <= 0 || elapsedSec / done > (range.durationMs / 1000) * ELEMENT_SLOW_FACTOR) {
+            throw new WebCodecsUnavailableError(`${blockedNote}。逐格取畫面太慢`)
+          }
+        }
+      }
 
       ctx.save()
       ctx.scale(canvas.width / size.w, canvas.height / size.h)
@@ -208,6 +249,9 @@ export async function exportWithWebCodecs(
         onProgress?.((frame.atMs - range.startMs) / range.durationMs)
       }
     }
+  } catch (err) {
+    void output.cancel()
+    throw err
   } finally {
     for (const source of sources) await source.dispose()
   }
@@ -216,20 +260,22 @@ export async function exportWithWebCodecs(
   await output.finalize()
   onProgress?.(1)
 
-  const buffer = output.target.buffer
-  if (!buffer) throw new Error('匯出沒有產生資料')
+  if (writer.size === 0) throw new Error('匯出沒有產生資料')
 
   const sourceFrames: Record<ClipId, number> = { a: 0, b: 0 }
   for (const track of tracks) sourceFrames[track.id] = track.used
 
   return {
-    blob: new Blob([buffer], { type: caps.choice.mimeType }),
+    blob: writer.toBlob(caps.choice.mimeType),
     extension: caps.choice.extension,
     elapsedMs: Math.round(performance.now() - started),
     frames,
     sourceFrames,
     choice: caps.choice,
     avgFps: Math.round((frames / (range.durationMs / 1000)) * 10) / 10,
-    note: summariseRates(probes),
+    note: [summariseRates(probes)?.replace(/。$/, ''), blockedNote && `${blockedNote},這支改用播放器逐格取畫面`]
+      .filter(Boolean)
+      .join('。') || null,
+    warnings,
   }
 }

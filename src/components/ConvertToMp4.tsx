@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
-import { downloadBlob } from '../lib/export'
+import { SaveToPhotos } from './SaveToPhotos'
+import { offerSave, type PendingSave } from '../lib/saveFile'
 import { proxySize } from '../lib/proxyPolicy'
 import type { Clip } from '../lib/types'
 import { Button } from './ui'
@@ -24,6 +25,7 @@ const MP4_CAPTURE_FPS = 30
 export function ConvertToMp4({ clip }: { clip: Clip }) {
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState(0)
+  const [pendingSave, setPendingSave] = useState<PendingSave | null>(null)
   const [note, setNote] = useState('')
   const [error, setError] = useState('')
   const abortRef = useRef<AbortController | null>(null)
@@ -34,6 +36,7 @@ export function ConvertToMp4({ clip }: { clip: Clip }) {
     setBusy(true)
     setError('')
     setProgress(0)
+    setPendingSave(null)
     setNote('準備轉檔…')
     const t0 = performance.now()
     let phaseStart = t0
@@ -66,7 +69,7 @@ export function ConvertToMp4({ clip }: { clip: Clip }) {
         },
       })
       const base = clip.name.replace(/\.[^.]+$/, '')
-      downloadBlob(blob, `${base}.mp4`)
+      offerSave({ blob, filename: `${base}.mp4` }, setPendingSave)
       const sec = Math.round((performance.now() - t0) / 1000)
       setNote(`完成(${(blob.size / 1048576).toFixed(0)} MB,耗時 ${sec} 秒)`)
     } catch (err) {
@@ -96,6 +99,7 @@ export function ConvertToMp4({ clip }: { clip: Clip }) {
       </div>
       {note && <p className="text-white/50">{note}</p>}
       {error && <p className="text-red-400">{error}</p>}
+      {pendingSave && <SaveToPhotos pending={pendingSave} onDone={() => setPendingSave(null)} />}
       {!busy && !note && (
         <p className="text-white/40">1080p H.264,電腦、手機、剪輯軟體都能直接開</p>
       )}

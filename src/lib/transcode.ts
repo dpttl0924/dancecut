@@ -29,6 +29,8 @@ export interface TranscodeOptions {
   /** 換方法時通知,介面要告訴使用者「即時錄製要一直開著這個畫面」 */
   onMethod?: (method: TranscodeMethod) => void
   signal?: AbortSignal
+  /** 即時錄製時,回傳 true 就先暫停(讓路給預覽播放)。WebCodecs 那條不受影響 */
+  holdWhile?: () => boolean
 }
 
 /**
@@ -62,6 +64,7 @@ export async function transcodeToMp4(file: Blob, opts: TranscodeOptions): Promis
     keyFrameInterval: opts.keyFrameInterval,
     onProgress: opts.onProgress,
     signal,
+    holdWhile: opts.holdWhile,
   })
 }
 

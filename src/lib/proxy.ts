@@ -21,6 +21,7 @@ export async function buildProxy(
     onProgress?: (ratio: number) => void
     onMethod?: (method: TranscodeMethod) => void
     signal?: AbortSignal
+    holdWhile?: () => boolean
   } = {},
 ): Promise<Blob | null> {
   const input = new Input({ formats: ALL_FORMATS, source: new BlobSource(file) })

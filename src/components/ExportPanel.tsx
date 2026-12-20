@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { downloadBlob, exportComposite } from '../lib/export'
 import {
   AUDIO_GAINS,
@@ -12,13 +12,15 @@ import { formatSeconds, formatTime } from '../lib/format'
 import { ASPECT_SIZES } from '../lib/types'
 import type { VideoRefs } from '../hooks/usePlaybackEngine'
 import { Button, Field, Panel, inputClass } from './ui'
+import { SaveToPhotos } from './SaveToPhotos'
+import { offerSave, type PendingSave } from '../lib/saveFile'
 
 /** 編碼器普遍要求偶數尺寸,這裡的顯示要跟 export.ts 算出來的一致 */
 const even = (n: number) => Math.max(2, Math.round(n / 2) * 2)
 
 const SCALES = [1, 2 / 3, 0.5]
 
-export function ExportPanel({ refs }: { refs: VideoRefs }) {
+export function ExportPanel({ refs, kind = 'video', onBusyChange }: { refs: VideoRefs; kind?: 'audio' | 'video'; onBusyChange?: (busy: boolean) => void }) {
   const durationMs = useProject((s) => s.durationMs)
   const rangeInMs = useProject((s) => s.rangeInMs)
   const rangeOutMs = useProject((s) => s.rangeOutMs)
@@ -42,16 +44,21 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
   const [warn, setWarn] = useState('')
   /** 下載編碼器那段沒有進度可回報,但也不能讓按鈕看起來卡住 */
   const [stage, setStage] = useState('')
+  /** iOS 上匯出完先停在這裡,等使用者按「存到照片」 */
+  const [pendingSave, setPendingSave] = useState<PendingSave | null>(null)
+  useEffect(() => { onBusyChange?.(busy || audioBusy) }, [busy, audioBusy, onBusyChange])
 
   const runAudio = async () => {
     setAudioBusy(true)
     setError('')
+    setWarn('')
     setAudioProgress(0)
     setAudioStage(audioFormat === 'mp3' ? '準備 MP3 編碼器…' : '')
     try {
       const { blob, extension } = await exportAudio({
         format: audioFormat,
         gain: audioGain,
+        onWarning: (m) => setWarn(m),
         onProgress: (r) => {
           // 混音一開始回報進度,就代表編碼器已經載好了
           setAudioStage('')
@@ -80,6 +87,7 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
     setProgress(0)
     setNote('')
     setWarn('')
+    setPendingSave(null)
     setStage('準備編碼器…')
     try {
       /*
@@ -94,13 +102,14 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
       const { exportWithWebCodecs } = await import('../lib/webcodecs/videoExport')
       setStage('')
       const result = await exportWithWebCodecs({ scale, onProgress: setProgress })
-      downloadBlob(result.blob, `dance-compare-${Date.now()}.${result.extension}`)
+      offerSave({ blob: result.blob, filename: `dance-compare-${Date.now()}.${result.extension}` }, setPendingSave)
       const speedup = range.durationMs / result.elapsedMs
       setNote(
         `離線編碼完成:${result.frames} 格(平均 ${result.avgFps}fps)、耗時 ${(result.elapsedMs / 1000).toFixed(1)}s,` +
           `約為即時錄製的 ${speedup.toFixed(1)} 倍速(${result.choice.container.toUpperCase()} / ${result.choice.video.toUpperCase()})` +
           (result.note ? `。${result.note}` : ''),
       )
+      if (result.warnings.length > 0) setWarn(result.warnings.join(' '))
     } catch (err) {
       setStage('')
       const reason = err instanceof Error ? err.message : '未知原因'
@@ -114,7 +123,7 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
           fps: 30,
           onProgress: setProgress,
         })
-        downloadBlob(blob, `dance-compare-${Date.now()}.${extension}`)
+        offerSave({ blob, filename: `dance-compare-${Date.now()}.${extension}` }, setPendingSave)
       } catch (fallbackErr) {
         setError(fallbackErr instanceof Error ? fallbackErr.message : '匯出失敗')
       } finally {
@@ -128,7 +137,8 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
   }
 
   return (
-    <Panel title="匯出影片">
+    <Panel title={kind === 'audio' ? '下載音樂' : '匯出影片'}>
+      {kind === 'video' && <>
       <Field label="輸出解析度">
         <select
           className={inputClass}
@@ -164,9 +174,11 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
 
       {note && <p className="text-[11px] leading-relaxed text-emerald-300">{note}</p>}
       {warn && <p className="text-[11px] leading-relaxed text-amber-300">{warn}</p>}
+      {pendingSave && <SaveToPhotos pending={pendingSave} onDone={() => setPendingSave(null)} />}
       {error && <p className="text-[11px] text-red-400">{error}</p>}
 
-      <div className="space-y-2 border-t border-white/10 pt-2">
+      </>}
+      {kind === 'audio' && <div className="space-y-2">
         {/*
           音量與格式都用按鈕組而不是 select:四個和兩個選項一眼就看完,
           點一下就切,不用先打開再挑。active 樣式跟播放列的速度按鈕一致。
@@ -202,7 +214,7 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
         </Field>
 
         <Button
-          className="w-full"
+          variant="primary" className="w-full"
           disabled={durationMs <= 0 || busy || audioBusy}
           onClick={() => void runAudio()}
         >
@@ -211,7 +223,7 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
               (audioProgress >= ENCODE_STARTS_AT
                 ? `編碼 ${audioFormat.toUpperCase()} 中…`
                 : `混音中 ${(audioProgress * 100).toFixed(0)}%`)
-            : `只匯出音訊(${audioFormat.toUpperCase()})`}
+            : `下載音樂（${audioFormat.toUpperCase()}）`}
         </Button>
         <p className="text-[11px] leading-relaxed text-white/35">
           預備拍 + 歌曲,不含畫面。走離線混音,幾秒就好,而且不需要一直開著畫面。
@@ -222,14 +234,16 @@ export function ExportPanel({ refs }: { refs: VideoRefs }) {
           )}{' '}
           MB。音量 {Math.round(audioGain * 100)}% 會套在整段混音上,素材與預備拍一起縮。
         </p>
-      </div>
+      </div>}
 
-      <p className="text-[11px] leading-relaxed text-white/35">
+      {kind === 'audio' && warn && <p className="text-[11px] leading-relaxed text-amber-300">{warn}</p>}
+      {kind === 'audio' && error &&<p role="alert" className="error-message">{error}</p>}
+      {kind === 'video' && <p className="text-[11px] leading-relaxed text-white/35">
         優先走 WebCodecs 離線編碼:影格直接從檔案解碼,不必即時播放,
         所以不受「切到其他 App 就錄到空白」的限制。
         編不出來時會自動退回即時錄製,那條路才需要一直開著畫面
         (輸出長度 {formatTime(range.durationMs)})。
-      </p>
+      </p>}
     </Panel>
   )
 }

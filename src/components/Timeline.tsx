@@ -16,10 +16,11 @@ const LANE_GAP = 8
 const LANE_H_COMPACT = 30
 const LANE_H_WIDE = 42
 const laneHeight = (compact: boolean) => (compact ? LANE_H_COMPACT : LANE_H_WIDE)
-const totalHeight = (compact: boolean) => RULER_H + laneHeight(compact) * 2 + LANE_GAP
+const totalHeight = (compact: boolean, count: number) => RULER_H + laneHeight(compact) * count + LANE_GAP * (count - 1)
 const laneTop = (index: number, laneH: number) => RULER_H + index * (laneH + LANE_GAP)
 
 const LANE_ORDER: ClipId[] = ['a', 'b']
+const SINGLE_LANE: ClipId[] = ['a']
 
 interface ClipDrag {
   id: ClipId
@@ -39,14 +40,15 @@ interface ClipDrag {
  * 偏移原本只能按 ±100ms 之類的按鈕調,但那是「輸入一個數字」的思維 ——
  * 對齊這種看著畫面做的事,直接抓著色條移動才對。
  */
-export function Timeline() {
+export function Timeline({ singleTrack = false }: { singleTrack?: boolean }) {
   const wrapRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const playheadRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(800)
   const compact = !useMediaQuery('(min-width: 640px)')
   const laneH = laneHeight(compact)
-  const height = totalHeight(compact)
+  const lanes = singleTrack ? SINGLE_LANE : LANE_ORDER
+  const height = totalHeight(compact, lanes.length)
 
   const clips = useProject((s) => s.clips)
   const durationMs = useProject((s) => s.durationMs)
@@ -121,7 +123,7 @@ export function Timeline() {
       ctx.stroke()
     }
 
-    LANE_ORDER.forEach((id, i) => {
+    lanes.forEach((id, i) => {
       drawLane(
         ctx,
         clips[id],
@@ -183,7 +185,7 @@ export function Timeline() {
     if (draggingId) {
       const clip = clips[draggingId]
       if (clip) {
-        const i = LANE_ORDER.indexOf(draggingId)
+        const i = lanes.indexOf(draggingId)
         const x = (contentToProject(clip.offsetMs, map) / drawDuration) * width
         const label = `${clip.offsetMs > 0 ? '+' : ''}${(clip.offsetMs / 1000).toFixed(2)}s`
         ctx.font = 'bold 11px system-ui'
@@ -201,6 +203,7 @@ export function Timeline() {
     width,
     height,
     laneH,
+    lanes,
     range.startMs,
     range.endMs,
     splitAtMs,
@@ -231,8 +234,8 @@ export function Timeline() {
     const rect = el.getBoundingClientRect()
     const x = clientX - rect.left
     const y = clientY - rect.top
-    for (let i = 0; i < LANE_ORDER.length; i++) {
-      const id = LANE_ORDER[i]
+    for (let i = 0; i < lanes.length; i++) {
+      const id = lanes[i]
       const clip = clips[id]
       if (!clip) continue
       const top = laneTop(i, laneH)
@@ -258,7 +261,7 @@ export function Timeline() {
     e.currentTarget.setPointerCapture(e.pointerId)
     setPlaying(false)
 
-    const id = hitClip(e.clientX, e.clientY)
+    const id = singleTrack ? null : hitClip(e.clientX, e.clientY)
     if (id && clips[id]) {
       clipDrag.current = {
         id,
@@ -331,7 +334,7 @@ export function Timeline() {
       <p className="mt-1 text-[11px] text-white/30">
         {draggingId
           ? `拖曳影片 ${draggingId.toUpperCase()} 調整時間偏移`
-          : '拖上方刻度移動播放頭 · 拖色條移動該支影片'}
+          : singleTrack ? '拖曳時間軸，選擇播放位置' : '拖上方刻度移動播放頭 · 拖色條移動該支影片'}
       </p>
     </div>
   )
